@@ -1,0 +1,6 @@
+Package {
+    name: "bsl"
+    version: "0.1.0"
+    entry: "bsl.main"
+    ffi: Ffi { symbols: ["tcgetattr", "tcsetattr", "usleep"] }
+}

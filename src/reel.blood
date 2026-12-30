@@ -1,0 +1,122 @@
+namespace bsl
+
+/// Cells `from..to` of the train, counted from its nose.
+@derive(Copy)
+struct Span {
+    from: u64
+    to: u64
+}
+
+/// On level ground a frame is the last one slid left, plus the cells the wheels turned, plus the
+/// cell coming in at the right edge. The wheels take six turns, so all of that is known up front.
+pub struct Reel {
+    engine: Engine
+    width: u64
+    height: u64
+    /// Every row of every turn, `width` cells each.
+    text: std.bytes.Bytes
+    /// Which cells each row of each turn changes, and where its spans end in `spans`.
+    spans: Vec<Span>
+    ends: Vec<u64>
+    /// From the first ink to the last on each row, whatever the turn.
+    ink: Vec<Span>
+}
+
+/// Which of the six turns the wheels are on.
+pub fn Engine.turn(e: Engine, x: i64) -> u64 {
+    let gone = (e.length() + x).to_u64()
+    (if e == .Logo { gone / 3 } else { gone }) % 6
+}
+
+pub fn Reel.new(options: Options) -> Reel {
+    let engine = options.engine
+    let (width, height): (u64, u64) = match engine { .D51 => (83, 10), .C51 => (85, 11), .Logo => (84, 6) }
+    let r = Reel { engine, width, height, text: std.bytes.Bytes.with_capacity(6 * width * height), spans: [], ends: [], ink: [] }
+
+    let stage = Screen.new(32, width + 32)
+    for turn in 0..6u64 {
+        let x: i64 = 0
+        while engine.turn(x) != turn { x += 1 }
+        let top = paint(mut stage, options, x).to_u64()
+        for i in 0..height {
+            let at = (top + i) * stage.stride + x.to_u64()
+            r.text.push_bytes(stage.now.view_range(at, at + width))
+        }
+    }
+    for i in 0..height {
+        let ink = Span { from: width, to: 0 }
+        for turn in 0..6u64 {
+            let row = r.row(turn, i)
+            for c in 0..width {
+                if row[c] == ' ' { continue }
+                ink.from = std.num.min(ink.from, c)
+                ink.to = std.num.max(ink.to, c + 1)
+            }
+        }
+        r.ink.push(ink)
+    }
+    for turn in 0..6u64 {
+        for i in 0..height {
+            r.compare(turn, i)
+            r.ends.push(r.spans.len())
+        }
+    }
+    r
+}
+
+@inline priv fn Reel.row(r: view Reel, turn: u64, i: u64) -> [u8] {
+    let at = (turn * r.height + i) * r.width
+    r.text.view_range(at, at + r.width)
+}
+
+/// Adds the spans of row `i` that change when the wheels reach `turn`. `x` falls, so turns do too.
+priv fn Reel.compare(mut r: Reel, turn: u64, i: u64) {
+    let from: u64 = 0
+    let to: u64 = 0
+    for c in 0..r.width {
+        if r.row(turn, i)[c] == r.row((turn + 1) % 6, i)[c] { continue }
+        if to != 0 && c > to + 3 {
+            r.spans.push(Span { from, to })
+            to = 0
+        }
+        if to == 0 { from = c }
+        to = c + 1
+    }
+    if to != 0 { r.spans.push(Span { from, to }) }
+}
+
+/// Sends the frame with the nose at column `x` and the top row at `y`.
+@overflow(wrap)
+pub fn Reel.play(r: Reel, mut s: Screen, y: i64, x: i64) {
+    let cols = s.cols.to_i64()
+    let turn = r.engine.turn(x)
+    let turned = turn != r.engine.turn(x + 1)
+    // The train's cells on screen.
+    let left: u64 = if x < 0 { (-x).to_u64() } else { 0 }
+    let right = std.num.min((cols - x).to_u64(), r.width)
+    let entering = right.to_i64() == cols - x
+    for i in 0..r.height {
+        let at = y + i.to_i64()
+        if at < 0 || at >= s.rows.to_i64() { continue }
+        let line = at.to_u64()
+        let ink = r.ink[i]
+        // Nothing here yet, or nothing left since the frame before last.
+        if ink.from >= right || ink.to + 1 <= left { continue }
+        s.slide(line)
+        let row = r.row(turn, i)
+        let done: u64 = 0
+        if turned {
+            let k = turn * r.height + i
+            for n in (if k == 0 { 0 } else { r.ends[k - 1] })..r.ends[k] {
+                let from = std.num.max(r.spans[n].from, left)
+                let to = std.num.min(r.spans[n].to, right)
+                if from >= to { continue }
+                s.type_at(line, (x + from.to_i64()).to_u64(), row[from..to])
+                done = to
+            }
+        }
+        if entering && done < right && row[right - 1] != ' ' {
+            s.type_at(line, s.cols - 1, row[right - 1..right])
+        }
+    }
+}

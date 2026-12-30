@@ -1,0 +1,200 @@
+namespace bsl
+
+@derive(Copy, Eq)
+pub enum Engine {
+    D51
+    C51
+    Logo
+}
+
+@derive(Copy)
+pub struct Options {
+    engine: Engine = .D51
+    fly: bool = false
+    accident: bool = false
+    /// No pause between frames.
+    warp: bool = false
+}
+
+/// Reads flags the way `sl` does: any letter behind a dash, unknown ones ignored.
+pub fn Options.parse(args: Vec<str>) -> Options {
+    let o = Options {}
+    for arg in args {
+        if !arg.starts_with("-") { continue }
+        for c in arg.chars() {
+            match c {
+                'a' => { o.accident = true }
+                'F' => { o.fly = true }
+                'l' => { o.engine = .Logo }
+                'c' => { if o.engine != .Logo { o.engine = .C51 } }
+                'w' => { o.warp = true }
+                _ => {}
+            }
+        }
+    }
+    o
+}
+
+@derive(Copy)
+struct Puff {
+    y: i64
+    x: i64
+    age: u64
+}
+
+pub struct Show {
+    screen: Screen
+    options: Options
+    /// The level train, worked out ahead. Empty when it flies or has people waving on it.
+    reel: Option<Reel>
+    smoke: Vec<Puff>
+    /// Puffs before this one have faded for good.
+    gone: u64
+}
+
+pub fn Show.new(rows: u64, cols: u64, options: Options) -> Show {
+    let reel: Option<Reel> = if options.fly || options.accident { .None } else { .Some(Reel.new(options)) }
+    Show { screen: Screen.new(rows, cols), options, reel, smoke: Vec.with_capacity(64), gone: 0 }
+}
+
+/// How far past the left edge the engine runs before the show ends.
+pub fn Engine.length(e: Engine) -> i64 {
+    match e { .D51 => 83, .C51 => 87, .Logo => 84 }
+}
+
+/// The next frame: the train with its nose at column `x`, one left of the last.
+pub fn Show.draw(mut s: Show, x: i64) {
+    let y: i64 = 0
+    if s.reel is .Some(reel) {
+        y = s.options.engine.top(s.screen.rows)
+        reel.play(mut s.screen, y, x)
+    } else {
+        y = paint(mut s.screen, s.options, x)
+    }
+    s.draw_smoke(y - 1, x + (if s.options.engine == .Logo { 4 } else { 7 }))
+    s.screen.flush()
+}
+
+/// The train's top row on level ground.
+pub fn Engine.top(e: Engine, rows: u64) -> i64 {
+    rows.to_i64() / 2 - (if e == .Logo { 3 } else { 5 })
+}
+
+/// Draws the train and returns its top row. The order things go down in is `sl`'s: where they
+/// overlap, the last one wins.
+pub fn paint(mut s: Screen, options: Options, x: i64) -> i64 {
+    match options.engine {
+        .D51 => paint_big(mut s, options, x, D51, D51_WHEELS, 3, 53, 0, 2)
+        .C51 => paint_big(mut s, options, x, C51, C51_WHEELS, 4, 55, 1, 3)
+        .Logo => paint_logo(mut s, options, x)
+    }
+}
+
+/// A full-size engine and its coal wagon, which hangs `drop` rows lower. `door` is the cab's row.
+priv fn paint_big(mut s: Screen, options: Options, x: i64, body: [str], wheels: [str], axles: u64, wagon: i64, drop: u64, door: i64) -> i64 {
+    let height = body.len() + axles
+    let turn = options.engine.turn(x) * axles
+    let y = options.engine.top(s.rows)
+    let dy: i64 = 0
+    if options.fly {
+        y = x / 7 + s.rows.to_i64() - s.cols.to_i64() / 7 - height.to_i64()
+        dy = 1
+    }
+    for i in 0..=height {
+        let row = y + i.to_i64()
+        if i < body.len() {
+            s.put(row, x, body[i])
+        } else if i < height {
+            s.put(row, x, wheels[turn + i - body.len()])
+        } else {
+            s.put(row, x, BLANK[..body[0].len()])
+        }
+        let coal = if i >= drop && i < drop + COAL.len() { COAL[i - drop] } else { BLANK[..30] }
+        s.put(row + dy, x + wagon, coal)
+    }
+    if options.accident {
+        paint_man(mut s, y + door, x + wagon - 10)
+        paint_man(mut s, y + door, x + wagon - 6)
+    }
+    y
+}
+
+priv fn paint_logo(mut s: Screen, options: Options, x: i64) -> i64 {
+    let turn = options.engine.turn(x) * 2
+    let y = options.engine.top(s.rows)
+    // Each car flies a little lower than the one in front.
+    let dy: i64 = 0
+    if options.fly {
+        y = x / 6 + s.rows.to_i64() - s.cols.to_i64() / 6 - 6
+        dy = 2
+    }
+    for i in 0..7u64 {
+        let row = y + i.to_i64()
+        let blank = BLANK[..21]
+        s.put(row, x, if i < 4 { LOGO[i] } else if i < 6 { LOGO_WHEELS[turn + i - 4] } else { blank })
+        s.put(row + dy, x + 21, if i < 6 { LOGO_COAL[i] } else { blank })
+        s.put(row + 2 * dy, x + 42, if i < 6 { LOGO_CAR[i] } else { blank })
+        s.put(row + 3 * dy, x + 63, if i < 6 { LOGO_CAR[i] } else { blank })
+    }
+    if options.accident {
+        paint_man(mut s, y + 1, x + 14)
+        paint_man(mut s, y + 1 + 2 * dy, x + 45)
+        paint_man(mut s, y + 1 + 2 * dy, x + 53)
+        paint_man(mut s, y + 1 + 3 * dy, x + 66)
+        paint_man(mut s, y + 1 + 3 * dy, x + 74)
+    }
+    y
+}
+
+priv fn paint_man(mut s: Screen, y: i64, x: i64) {
+    if (84 + x) / 12 % 2 == 0 {
+        s.put(y + 1, x, "(O)")
+    } else {
+        s.put(y, x, "Help!")
+        s.put(y + 1, x, r"\O/")
+    }
+}
+
+const RISE: [i64; 16] = [2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const DRIFT: [i64; 16] = [-2, -1, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3]
+
+/// Every fourth column the old smoke drifts and the funnel at `(y, x)` lets out a new puff.
+@overflow(wrap)
+priv fn Show.draw_smoke(mut s: Show, y: i64, x: i64) {
+    if x % 4 != 0 { return }
+    for i in s.gone..s.smoke.len() {
+        let p = s.smoke[i]
+        let color = i % 2 * 16
+        s.screen.put(p.y, p.x, BLANK[..SMOKE[p.age].len()])
+        p.y -= RISE[p.age]
+        p.x += DRIFT[p.age]
+        if p.age < 15 { p.age += 1 }
+        s.screen.put(p.y, p.x, SMOKE[color + p.age])
+        s.smoke[i] = p
+        // The oldest puffs are ahead of everything; once blank they have nothing left to wipe.
+        if p.age == 15 { s.gone = i + 1 }
+    }
+    s.screen.put(y, x, SMOKE[s.smoke.len() % 2 * 16])
+    s.smoke.push(Puff { y, x, age: 0 })
+}
+
+/// Whole shows, drawn into memory.
+priv fn bench_at(mut b: std.perf.Bencher, rows: u64, cols: u64) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        let show = Show.new(rows, cols, Options {})
+        let x = cols.to_i64() - 1
+        while x >= -83 {
+            show.draw(x)
+            x -= 1
+        }
+        total += show.screen.out.len()
+    }
+    total
+}
+
+/// 163 frames.
+pub fn bench_show(mut b: std.perf.Bencher) -> u64 { bench_at(mut b, 24, 80) }
+
+/// 283 frames.
+pub fn bench_show_big(mut b: std.perf.Bencher) -> u64 { bench_at(mut b, 50, 200) }

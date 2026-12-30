@@ -1,0 +1,69 @@
+namespace bsl
+
+const ENTER: str = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J"
+const LEAVE: str = "\x1b[?25h\x1b[?1049l"
+
+/// `struct termios`, seen as words: Darwin's flags are 8 bytes each, Linux's 4.
+@repr(C)
+struct Termios { words: [u32; 18] }
+
+extern service Term {
+    fn tcgetattr(fd: i32, mut t: Termios) -> i32 = "tcgetattr"
+    fn tcsetattr(fd: i32, when: i32, t: Termios) -> i32 = "tcsetattr"
+    fn usleep(us: u32) -> i32 = "usleep"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.os.Libc, Term } {
+        try { ride(Options.parse(std.os.args()))?; 0 } catch { std.os.Errno { .. } => 1 }
+    }
+}
+
+priv fn ride(options: Options) needs { std.os.Libc, Term } fails { std.os.Errno } {
+    let rows: u64 = 24
+    let cols: u64 = 80
+    if (try std.os.term_winsize(1)).ok() is .Some(size) {
+        if size.rows > 0 && size.cols > 0 {
+            rows = size.rows.to_u64()
+            cols = size.cols.to_u64()
+        }
+    }
+    let show = Show.new(rows, cols, options)
+    show.screen.out.push_str(ENTER)
+    let x = cols.to_i64() - 1
+    let last = -options.engine.length()
+
+    if options.warp {
+        while x >= last {
+            show.draw(x)
+            x -= 1
+        }
+        show.screen.out.push_str(LEAVE)
+        std.os.write_raw_all(1, show.screen.out)?
+        return
+    }
+
+    // Keys do nothing while the train passes: no echo, no Ctrl-C. The joke needs that.
+    let saved = Termios { words: [0; 18] }
+    let tty = Term.tcgetattr(0, mut saved) == 0
+    if tty {
+        let quiet = saved.clone()
+        let (lflag, echo_isig): (u64, u32) = if std.os.macos() { (6, 0x88) } else { (3, 0x9) }
+        quiet.words[lflag] &= ~echo_isig
+        let _ = Term.tcsetattr(0, 0, quiet)
+    }
+    defer restore(tty, saved)
+    while x >= last {
+        show.draw(x)
+        std.os.write_raw_all(1, show.screen.out)?
+        show.screen.out.clear()
+        let _ = Term.usleep(40000)
+        x -= 1
+    }
+    std.os.write_raw_all(1, LEAVE)?
+}
+
+/// Puts the terminal back and drops whatever was typed meanwhile (`TCSAFLUSH`).
+priv fn restore(tty: bool, saved: Termios) needs { Term } {
+    if tty { let _ = Term.tcsetattr(0, 2, saved) }
+}

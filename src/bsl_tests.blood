@@ -1,0 +1,28 @@
+namespace bsl
+
+test "Options.parse reads bundled flags and ignores the rest" {
+    let o = Options.parse(["-aF", "c", "-zc"])
+    assert o.accident && o.fly && !o.warp
+    assert o.engine == .C51
+    assert Options.parse(["-cl"]).engine == .Logo
+}
+
+test "Screen sends nothing when nothing changed" {
+    let s = Screen.new(4, 40)
+    s.put(1, 3, "   ")
+    s.flush()
+    assert s.out.len() == 0
+}
+
+test "Screen clips text and slides a row that moved left" {
+    let s = Screen.new(4, 40)
+    s.put(1, 10, "locomotive")
+    s.put(-1, 0, "off")
+    s.put(9, 0, "off")
+    s.flush()
+    assert s.out.to_str()? == "\x1b[2;11Hlocomotive"
+    s.out.clear()
+    s.put(1, 9, "locomotive ")
+    s.flush()
+    assert s.out.to_str()? == "\x1b[2;1H\x1b[P"
+}

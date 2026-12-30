@@ -1,0 +1,139 @@
+namespace bsl
+
+/// Cells compared at once.
+const LANES: u64 = 32
+
+/// What the terminal shows, what it should show, and the bytes that take it from one to the other.
+/// Rows are whole lanes wide plus one spare, so a row can be read one cell to the right.
+pub struct Screen {
+    rows: u64
+    cols: u64
+    stride: u64
+    was: std.bytes.Bytes
+    now: std.bytes.Bytes
+    /// Rows drawn on since the last `flush`: `top..end`.
+    top: u64
+    end: u64
+    /// The terminal's cursor.
+    cy: u64
+    cx: u64
+    out: std.bytes.Bytes
+}
+
+pub fn Screen.new(rows: u64, cols: u64) -> Screen {
+    let stride = (cols + LANES - 1) / LANES * LANES + LANES
+    let was = std.bytes.Bytes.new()
+    let now = std.bytes.Bytes.new()
+    was.resize(rows * stride, ' ')
+    now.resize(rows * stride, ' ')
+    Screen { rows, cols, stride, was, now, top: rows, end: 0, cy: 0, cx: 0, out: std.bytes.Bytes.with_capacity(32768) }
+}
+
+/// Writes `text` at `(y, x)`, dropping whatever falls off the screen.
+@overflow(wrap)
+pub fn Screen.put(mut s: Screen, y: i64, x: i64, text: [u8]) {
+    if y < 0 || y >= s.rows.to_i64() || x >= s.cols.to_i64() { return }
+    let skip: u64 = if x < 0 { (-x).to_u64() } else { 0 }
+    if skip >= text.len() { return }
+    let row = y.to_u64()
+    let col: u64 = if x < 0 { 0 } else { x.to_u64() }
+    let count = std.num.min(text.len() - skip, s.cols - col)
+    s.now.copy_from_slice(row * s.stride + col, text, skip, count)
+    if row < s.top { s.top = row }
+    if row >= s.end { s.end = row + 1 }
+}
+
+/// Appends to `out` what turns the old picture into the new one.
+pub fn Screen.flush(mut s: Screen) {
+    for y in s.top..s.end { s.flush_row(y) }
+    s.top = s.rows
+    s.end = 0
+}
+
+/// A train moves left one cell a frame, and so can the terminal: delete the row's first cell.
+/// Bets on that, and starts the row over when plain repainting is shorter.
+@overflow(wrap)
+priv fn Screen.flush_row(mut s: Screen, y: u64) {
+    let (mark, cy, cx) = (s.out.len(), s.cy, s.cx)
+    s.slide(y)
+    let (still, moved) = s.repaint(y, 1)
+    if still <= moved + 3 {
+        s.out.truncate(mark)
+        s.cy = cy
+        s.cx = cx
+        if still == 0 { return }
+        let _ = s.repaint(y, 0)
+    }
+    let base = y * s.stride
+    s.was.copy_from_slice(base, s.now, base, s.stride - LANES)
+}
+
+/// Writes the cells of row `y` that differ from what the terminal holds `shift` cells to the right.
+/// Returns how many cells changed in place, and how many differ after the shift.
+@overflow(wrap)
+priv fn Screen.repaint(mut s: Screen, y: u64, shift: u64) -> (u32, u32) {
+    let base = y * s.stride
+    let width = s.stride - LANES
+    let still: u32 = 0
+    let moved: u32 = 0
+    // Changes at most three cells apart go out as one run: moving the cursor costs more.
+    let from: u64 = 0
+    let to: u64 = 0
+    let at: u64 = 0
+    while at < width {
+        let new = std.simd.u8x32.load_slice(s.now, base + at)
+        still += (new != std.simd.u8x32.load_slice(s.was, base + at)).bitmask().popcount()
+        let bits = (new != std.simd.u8x32.load_slice(s.was, base + at + shift)).bitmask()
+        moved += bits.popcount()
+        while bits != 0 {
+            let i = at + bits.trailing_zeros().to_u64()
+            bits &= bits - 1
+            if to == 0 {
+                from = i
+            } else if i > to + 3 {
+                s.type_at(y, from, s.now.view_range(base + from, base + to))
+                from = i
+            }
+            to = i + 1
+        }
+        at += LANES
+    }
+    if to != 0 { s.type_at(y, from, s.now.view_range(base + from, base + to)) }
+    (still, moved)
+}
+
+/// Sends `text` for `(y, x)` straight out.
+@overflow(wrap)
+pub fn Screen.type_at(mut s: Screen, y: u64, x: u64, text: [u8]) {
+    s.go(y, x)
+    s.out.push_bytes(text)
+    s.cx = x + text.len()
+}
+
+/// Deletes the first cell of row `y`, sliding the rest left.
+pub fn Screen.slide(mut s: Screen, y: u64) {
+    s.go(y, 0)
+    s.out.push_str("\x1b[P")
+}
+
+/// Moves the cursor the cheapest way.
+@overflow(wrap)
+priv fn Screen.go(mut s: Screen, y: u64, x: u64) {
+    if y == s.cy && x >= s.cx {
+        if x > s.cx {
+            s.out.push_str("\x1b[")
+            s.out.push_u64(x - s.cx)
+            s.out.push_byte('C')
+        }
+    } else if y == s.cy + 1 && x == 0 {
+        s.out.push_str("\r\n")
+    } else {
+        s.out.push_str("\x1b[")
+        s.out.push_u64(y + 1)
+        s.out.push_byte(';')
+        s.out.push_u64(x + 1)
+        s.out.push_byte('H')
+    }
+    s.cy = y
+    s.cx = x
+}
